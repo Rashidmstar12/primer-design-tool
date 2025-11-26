@@ -1,0 +1,6 @@
+streamlit
+primer3-py
+pandas
+matplotlib
+biopython
+requests

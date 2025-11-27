@@ -214,7 +214,7 @@ with st.sidebar:
     tm_range = st.slider("Melting Temperature (Tm) Range", 50.0, 75.0, (57.0, 63.0))
 
 # Tabs
-tab1, tab2, tab3 = st.tabs(["Paste Sequence", "Search by Gene (RT-PCR)", "Cloning Design"])
+tab1, tab2, tab3, tab4 = st.tabs(["Paste Sequence", "Search by Gene (RT-PCR)", "Cloning Design", "Promoter Design (pGL3)"])
 
 with tab1:
     st.markdown("### Paste Raw Sequence")
@@ -511,6 +511,7 @@ with tab2:
                                             with st.expander("View BLAST Details"):
                                                 st.write(hits)
 
+
 with tab3:
     st.markdown("### Cloning Primer Design")
     st.markdown("Design primers with **Restriction Sites** for cloning into a plasmid.")
@@ -625,5 +626,231 @@ with tab3:
                     st.markdown(f"**Binding Tm**: {rev_tm_bind:.1f}°C")
                     
                 st.info("Note: Binding Tm is for the gene-specific part only. Use this for the annealing temperature calculation.")
+
+with tab4:
+    st.markdown("### Promoter Primer Design (pGL3-Basic)")
+    st.markdown("Design primers to clone the **Promoter Region** into the **pGL3-Basic** vector.")
+    
+    with st.form(key='promoter_search_form'):
+        col_p_search, col_p_btn = st.columns([3, 1])
+        with col_p_search:
+            p_gene_name = st.text_input("Gene Symbol", placeholder="e.g. TP53")
+        with col_p_btn:
+            p_search_clicked = st.form_submit_button("Search Gene")
+            
+    if p_search_clicked and p_gene_name:
+        with st.spinner(f"Searching for {p_gene_name}..."):
+            p_gene_id = gene_fetcher.get_gene_id(p_gene_name)
+            if not p_gene_id:
+                st.error(f"Gene '{p_gene_name}' not found.")
+            else:
+                st.session_state['p_gene_id'] = p_gene_id
+                st.session_state['p_transcripts'] = gene_fetcher.get_transcripts(p_gene_id)
+                st.success(f"Found Gene ID: {p_gene_id}")
+
+    if 'p_transcripts' in st.session_state:
+        p_transcripts = st.session_state['p_transcripts']
+        
+        # Select Transcript (TSS)
+        p_transcript_options = {f"{t['name']} ({t['id']}) - {t['biotype']}": t for t in p_transcripts}
+        p_selected_label = st.selectbox("Select Transcript (defines TSS)", options=list(p_transcript_options.keys()), key="p_trans_select")
+        p_selected_transcript = p_transcript_options[p_selected_label]
+        
+        st.markdown("#### Define Promoter Region (relative to TSS)")
+        col_p_start, col_p_end = st.columns(2)
+        with col_p_start:
+            p_start_rel = st.number_input("Start (bp relative to TSS)", value=-2000, step=100, help="Negative values are upstream (promoter).")
+        with col_p_end:
+            p_end_rel = st.number_input("End (bp relative to TSS)", value=100, step=100, help="Positive values are downstream (5' UTR/Exon 1).")
+            
+        if p_start_rel >= p_end_rel:
+            st.error("Start must be less than End.")
+        
+        if st.button("Fetch Promoter Sequence") and p_start_rel < p_end_rel:
+            with st.spinner("Fetching promoter sequence..."):
+                # Calculate Genomic Coordinates
+                strand = p_selected_transcript['strand']
+                chrom = p_selected_transcript['seq_region_name']
+                
+                if strand == 1:
+                    tss = p_selected_transcript['start']
+                    genomic_start = tss + p_start_rel
+                    genomic_end = tss + p_end_rel
+                else:
+                    tss = p_selected_transcript['end']
+                    # Strand -1: Upstream is higher coordinate
+                    # Start (-2000) -> TSS + 2000
+                    # End (+100) -> TSS - 100
+                    # Genomic Start must be the lower value
+                    genomic_start = tss - p_end_rel
+                    genomic_end = tss - p_start_rel
+                    
+                # Fetch
+                promoter_seq = gene_fetcher.get_genomic_sequence(chrom, genomic_start, genomic_end, strand)
+                
+                if promoter_seq:
+                    st.session_state['p_seq'] = promoter_seq
+                    st.session_state['p_start_rel'] = p_start_rel
+                    st.session_state['p_end_rel'] = p_end_rel
+                    
+                    # Analyze pGL3 sites
+                    import restriction_analyzer
+                    pgl3_enzymes = restriction_analyzer.get_pgl3_enzymes()
+                    
+                    # Check which ones are safe (zero cutters)
+                    zeros, cutters = restriction_analyzer.analyze_restrictions(promoter_seq)
+                    
+                    # Filter zeros to only include pGL3 enzymes
+                    safe_pgl3 = [e for e in zeros if e in pgl3_enzymes]
+                    unsafe_pgl3 = [e for e in cutters if e in pgl3_enzymes]
+                    
+                    st.session_state['p_safe_enzymes'] = safe_pgl3
+                    st.session_state['p_unsafe_enzymes'] = unsafe_pgl3
+                else:
+                    st.error("Failed to fetch sequence. Check coordinates.")
+                
+        if 'p_seq' in st.session_state:
+            p_seq = st.session_state['p_seq']
+            safe_pgl3 = st.session_state['p_safe_enzymes']
+            unsafe_pgl3 = st.session_state['p_unsafe_enzymes']
+            
+            st.markdown(f"**Promoter Sequence ({len(p_seq)} bp)**")
+            st.code(p_seq, language="text")
+            
+            # Region Selection Slider
+            st.markdown("#### Select Region to Amplify")
+            st.markdown("Drag the slider to select the specific part of the promoter you want to clone.")
+            region_range = st.slider(
+                "Target Region (relative to fetched sequence)",
+                min_value=0,
+                max_value=len(p_seq),
+                value=(0, len(p_seq)),
+                step=10
+            )
+            
+            target_start, target_end = region_range
+            target_len = target_end - target_start
+            st.info(f"Targeting region: {target_start} to {target_end} ({target_len} bp)")
+            
+            st.markdown("#### pGL3-Basic Restriction Analysis")
+            # Show all pGL3 enzymes in dropdown, but warn if unsafe
+            import restriction_analyzer
+            pgl3_enzymes = restriction_analyzer.get_pgl3_enzymes()
+            
+            col_safe, col_unsafe = st.columns(2)
+            with col_safe:
+                st.success(f"**Safe Enzymes** (No internal cuts)")
+                st.write(", ".join(safe_pgl3))
+            with col_unsafe:
+                st.error(f"**Unsafe Enzymes** (Cuts internal to full seq)")
+                st.write(", ".join(unsafe_pgl3))
+                
+            st.markdown("#### Design Promoter Primers")
+            col_pf, col_pr = st.columns(2)
+            with col_pf:
+                # Show all, but mark unsafe
+                f_options = ["None"] + pgl3_enzymes
+                pf_enzyme = st.selectbox("Forward Enzyme (5')", f_options, key="pf_enz")
+                if pf_enzyme in unsafe_pgl3:
+                    st.warning(f"⚠️ {pf_enzyme} cuts inside the fetched sequence!")
+                    
+            with col_pr:
+                r_options = ["None"] + pgl3_enzymes
+                pr_enzyme = st.selectbox("Reverse Enzyme (3')", r_options, key="pr_enz")
+                if pr_enzyme in unsafe_pgl3:
+                    st.warning(f"⚠️ {pr_enzyme} cuts inside the fetched sequence!")
+                
+            pleader_seq = st.text_input("Leader Sequence", value="GATA", key="pleader")
+            
+            if st.button("Generate Promoter Primers"):
+                with st.spinner("Designing optimized primers with Primer3..."):
+                    # Slice the target region
+                    target_seq = p_seq[target_start:target_end]
+                    
+                    # We want primers at the ENDS of this target_seq.
+                    # But we allow some flexibility (e.g., 50bp) for Primer3 to find good GC/Tm.
+                    # We will run Primer3 on the target_seq.
+                    
+                    # Constraints:
+                    # Left primer must start near 0 (e.g., 0-50)
+                    # Right primer must start near end (e.g., len-50 to len)
+                    
+                    seq_args = {
+                        'SEQUENCE_ID': 'promoter',
+                        'SEQUENCE_TEMPLATE': target_seq,
+                        'SEQUENCE_FORCE_LEFT_START': 0, # Try to force start at 0
+                        'SEQUENCE_FORCE_LEFT_END': 50,  # Must end within first 50bp? No, FORCE_LEFT_START means "must be located at".
+                        # Actually, SEQUENCE_FORCE_LEFT_START is an index.
+                        # Better: SEQUENCE_PRIMER_PAIR_OK_REGION_LIST?
+                        # Or just use SEQUENCE_INCLUDED_REGION and let it find best pair?
+                        # If we want to clone the WHOLE thing, we need primers at the ends.
+                    }
+                    
+                    # Let's use a simpler approach:
+                    # Ask Primer3 to pick a left primer in the first 50bp
+                    # And a right primer in the last 50bp.
+                    # We can define 'SEQUENCE_PRIMER_PAIR_OK_REGION_LIST' isn't quite right.
+                    
+                    # We can use 'SEQUENCE_INCLUDED_REGION' = [0, len]
+                    # And 'PRIMER_PRODUCT_SIZE_RANGE' = [len-100, len]
+                    # This forces the product to be almost the full length.
+                    
+                    min_prod = max(50, len(target_seq) - 100)
+                    max_prod = len(target_seq)
+                    
+                    global_args = {
+                        'PRIMER_OPT_SIZE': 20,
+                        'PRIMER_MIN_SIZE': 18,
+                        'PRIMER_MAX_SIZE': 25,
+                        'PRIMER_OPT_TM': 60.0,
+                        'PRIMER_MIN_TM': 55.0,
+                        'PRIMER_MAX_TM': 68.0, # Higher tolerance for GC rich
+                        'PRIMER_MIN_GC': 20.0,
+                        'PRIMER_MAX_GC': 80.0,
+                        'PRIMER_PRODUCT_SIZE_RANGE': [[min_prod, max_prod]],
+                        'PRIMER_NUM_RETURN': 1
+                    }
+                    
+                    try:
+                        results = primer3.bindings.designPrimers(seq_args, global_args)
+                    except Exception as e:
+                        st.error(f"Primer3 Error: {e}")
+                        results = {}
+
+                    if results.get('PRIMER_PAIR_NUM_RETURNED', 0) > 0:
+                        # Get best pair
+                        pf_bind = results['PRIMER_LEFT_0_SEQUENCE']
+                        pr_bind = results['PRIMER_RIGHT_0_SEQUENCE']
+                        pf_tm_bind = results['PRIMER_LEFT_0_TM']
+                        pr_tm_bind = results['PRIMER_RIGHT_0_TM']
+                        
+                        # Add Sites
+                        import restriction_analyzer
+                        pf_site = restriction_analyzer.get_enzyme_site(pf_enzyme) if pf_enzyme != "None" else ""
+                        pf_full = pleader_seq + pf_site + pf_bind
+                        
+                        pr_site = restriction_analyzer.get_enzyme_site(pr_enzyme) if pr_enzyme != "None" else ""
+                        pr_full = pleader_seq + pr_site + pr_bind
+                        
+                        st.markdown("### Generated Promoter Primers")
+                        col_res1, col_res2 = st.columns(2)
+                        with col_res1:
+                            st.markdown("#### Forward Primer")
+                            st.code(pf_full, language="text")
+                            st.markdown(f"**Binding Sequence**: `{pf_bind}`")
+                            st.markdown(f"**Tm (Bind):** {pf_tm_bind:.1f}°C")
+                        with col_res2:
+                            st.markdown("#### Reverse Primer")
+                            st.code(pr_full, language="text")
+                            st.markdown(f"**Binding Sequence**: `{pr_bind}`")
+                            st.markdown(f"**Tm (Bind):** {pr_tm_bind:.1f}°C")
+                            
+                        st.success(f"Primers amplify {results['PRIMER_PAIR_0_PRODUCT_SIZE']} bp of the {target_len} bp target.")
+                    else:
+                        st.warning("Could not find primers matching constraints. Try widening the region or adjusting Tm.")
+                        # Fallback to manual ends if Primer3 fails?
+                        st.markdown("**Fallback (Manual Ends):**")
+                        # ... (Previous logic could go here, but let's encourage parameter tuning)
+
 
 

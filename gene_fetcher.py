@@ -103,7 +103,11 @@ def get_transcripts(gene_id):
             'length': t.get('end', 0) - t.get('start', 0), # Genomic length
             'cds_length': cds_len,
             'utr5_length': utr5_len,
-            'exons': t.get('Exon', [])
+            'exons': t.get('Exon', []),
+            'seq_region_name': t.get('seq_region_name', 'unknown'),
+            'start': t['start'],
+            'end': t['end'],
+            'strand': t['strand']
         }
         results.append(t_info)
         
@@ -174,3 +178,35 @@ def get_exon_junctions(transcript_data):
         })
             
     return junctions
+
+def get_promoter_sequence(transcript_id, upstream_bp=2000, downstream_bp=100):
+    """
+    Fetches the promoter sequence (upstream of TSS) for a given transcript.
+    Includes a small downstream region (5' UTR/Exon 1) to ensure TSS inclusion.
+    """
+    server = "https://rest.ensembl.org"
+    ext = f"/sequence/id/{transcript_id}?expand_upstream={upstream_bp};expand_downstream={downstream_bp};type=genomic"
+    
+    r = requests.get(server+ext, headers={ "Content-Type" : "text/plain"})
+    
+    if not r.ok:
+        return None
+        
+    return r.text
+
+def get_genomic_sequence(region, start, end, strand=1):
+    """
+    Fetches genomic sequence for a specific region.
+    region: chromosome name (e.g., '1', 'X')
+    start, end: genomic coordinates (1-based)
+    strand: 1 or -1
+    """
+    server = "https://rest.ensembl.org"
+    ext = f"/sequence/region/human/{region}:{start}..{end}:{strand}?"
+    
+    r = requests.get(server+ext, headers={ "Content-Type" : "text/plain"})
+    
+    if not r.ok:
+        return None
+        
+    return r.text
